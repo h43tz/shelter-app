@@ -3,12 +3,15 @@ package expo.modules.shelternetwork
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.net.ConnectException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -51,7 +54,7 @@ class ShelterNetworkModule : Module() {
 
     // Ping ICMP en paralelo; devuelve las IPs que respondieron
     AsyncFunction("pingHosts") { ips: List<String>, timeoutMs: Int ->
-      val pool = Executors.newFixedThreadPool(32)
+      val pool = Executors.newFixedThreadPool(128)
       try {
         val futures = ips.map { ip ->
           pool.submit(Callable<String?> {
@@ -65,6 +68,50 @@ class ShelterNetworkModule : Module() {
         futures.mapNotNull { it.get() }
       } finally {
         pool.shutdownNow()
+      }
+    }
+
+    // Sondea ip x puerto por TCP. Devuelve, por IP que respondió, sus puertos abiertos
+    // (lista vacía = el host rechazó la conexión, o sea que existe).
+    // react-native-tcp-socket usa solo 2 hilos en Android y no sirve para escanear.
+    AsyncFunction("probeTcpPorts") { ips: List<String>, ports: List<Int>, timeoutMs: Int ->
+      val pool = Executors.newFixedThreadPool(256)
+      try {
+        val futures = ips.flatMap { ip ->
+          ports.map { port ->
+            Triple(ip, port, pool.submit(Callable { probeTcp(ip, port, timeoutMs) }))
+          }
+        }
+        val result = mutableMapOf<String, MutableList<Int>>()
+        for ((ip, port, future) in futures) {
+          val open = future.get() ?: continue
+          val openPorts = result.getOrPut(ip) { mutableListOf() }
+          if (open) openPorts.add(port)
+        }
+        result
+      } finally {
+        pool.shutdownNow()
+      }
+    }
+
+    // Lee la primera línea que el servicio manda al conectar (FTP, SSH, etc.)
+    AsyncFunction("readTcpBanner") { ip: String, port: Int, timeoutMs: Int ->
+      try {
+        Socket().use { socket ->
+          socket.connect(InetSocketAddress(ip, port), timeoutMs)
+          socket.soTimeout = timeoutMs
+          val buf = ByteArray(512)
+          var len = 0
+          while (len < buf.size) {
+            val n = socket.getInputStream().read(buf, len, buf.size - len)
+            if (n <= 0) break
+            len += n
+            if (buf.take(len).contains('\n'.code.toByte())) break
+          }
+          String(buf, 0, len, Charsets.ISO_8859_1)
+        }
+      } catch (_: Exception) {
+        null
       }
     }
 
@@ -112,6 +159,18 @@ class ShelterNetworkModule : Module() {
       } finally {
         pool.shutdownNow()
       }
+    }
+  }
+
+  // true = abierto, false = rechazado (host vivo), null = sin respuesta
+  private fun probeTcp(ip: String, port: Int, timeoutMs: Int): Boolean? {
+    return try {
+      Socket().use { it.connect(InetSocketAddress(ip, port), timeoutMs) }
+      true
+    } catch (e: ConnectException) {
+      if (e.message?.contains("ECONNREFUSED") == true) false else null
+    } catch (_: Exception) {
+      null
     }
   }
 

@@ -76,7 +76,7 @@ export function DeviceCard({ device, onSearchVersion }: DeviceCardProps) {
             <Text style={styles.metaText} numberOfLines={1}>
               {device.model ? `Modelo: ${device.model}` : ''}
               {device.model && device.osVersion ? ' · ' : ''}
-              {device.osVersion ? `Versión: ${device.osVersion}` : ''}
+              {device.osVersion ? `${device.versionOf ?? 'Versión'}: ${device.osVersion}` : ''}
             </Text>
           ) : null}
         </View>

@@ -32,6 +32,8 @@ export interface DiscoveredDevice {
   vendor: string | null;
   model: string | null;
   osVersion?: string | null;
+  /** Producto al que pertenece osVersion si no es el sistema del equipo (ej. OpenSSH). */
+  versionOf?: string | null;
   /** Vendor/producto CPE para consultar CVEs por versión exacta (ej. apple / macos). */
   cpeVendor?: string | null;
   cpeProduct?: string | null;

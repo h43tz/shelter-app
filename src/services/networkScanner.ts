@@ -5,10 +5,13 @@ import {
   ArpNeighbor,
   getArpNeighbors,
   getIpv4Interfaces,
+  hasNativeTcp,
   HostIdentity,
   identifyHosts,
   Ipv4Interface,
   pingHosts,
+  probeTcpPorts,
+  readTcpBanner,
 } from '../../modules/shelter-network/src/ShelterNetworkModule';
 import { DeviceCategory, DiscoveredDevice } from '@/types/network';
 
@@ -16,10 +19,13 @@ import { DeviceCategory, DiscoveredDevice } from '@/types/network';
  * Puertos TCP sondeados para detectar hosts vivos.
  * Cualquier respuesta (puerto abierto o conexión rechazada con RST) indica que el host existe.
  */
-const PROBE_PORTS = [80, 443, 8080, 22, 445, 53, 631, 9100, 8008, 62078];
+const PROBE_PORTS = [21, 22, 23, 53, 80, 443, 445, 631, 8008, 8080, 9100, 62078];
 
 /** Puertos donde podemos leer un banner HTTP para identificar el dispositivo. */
 const HTTP_PORTS = [80, 8080, 631];
+
+/** Puertos TCP que envían un banner de saludo al conectar (sin enviar nada). */
+const BANNER_PORTS = [21, 22];
 
 interface FingerprintRule {
   pattern: RegExp;
@@ -61,6 +67,66 @@ export interface LocalNetworkInfo {
   localIps: string[];
   /** Subredes /24 privadas a escanear, ej. "10.194.26". */
   subnets: string[];
+}
+
+/** Subredes privadas /24 más comunes (routers, VLANs, repetidores, IoT). */
+export const COMMON_PRIVATE_SUBNETS = [
+  '192.168.0',
+  '192.168.1',
+  '192.168.2',
+  '192.168.10',
+  '192.168.100',
+  '10.0.0',
+  '10.0.1',
+  '172.16.0',
+];
+
+/**
+ * Normaliza una subred ingresada por el usuario ("192.168.10", "192.168.10.0/24", "192.168.10.1")
+ * a formato "a.b.c" si es una red privada RFC1918 válida.
+ */
+export function parsePrivateSubnet(raw: string): string | null {
+  const cleaned = raw.trim().replace(/\/\d+$/, '');
+  const parts = cleaned.split('.');
+  if (parts.length !== 3 && parts.length !== 4) return null;
+  const nums = parts.slice(0, 3).map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  const prefix = nums.join('.');
+  return isPrivateIpv4(`${prefix}.1`) ? prefix : null;
+}
+
+/**
+ * Sondea rápido (.1 y .254) en otras subredes privadas comunes para descubrir
+ * redes alcanzables (por ejemplo un router aguas arriba o una VLAN) sin perder
+ * tiempo escaneando subredes muertas.
+ */
+export async function discoverReachableExtraSubnets(
+  alreadyKnown: string[],
+  timeoutMs = 700
+): Promise<string[]> {
+  const candidates = COMMON_PRIVATE_SUBNETS.filter((s) => !alreadyKnown.includes(s));
+  if (candidates.length === 0) return [];
+
+  const probeIps = candidates.flatMap((s) => [`${s}.1`, `${s}.254`]);
+  const pingAlive = new Set(await pingHosts(probeIps, timeoutMs));
+
+  const tcpAlive = new Set(
+    Object.keys(
+      await probePorts(
+        probeIps.filter((ip) => !pingAlive.has(ip)),
+        [80, 443],
+        timeoutMs
+      )
+    )
+  );
+
+  return candidates.filter(
+    (s) =>
+      pingAlive.has(`${s}.1`) ||
+      pingAlive.has(`${s}.254`) ||
+      tcpAlive.has(`${s}.1`) ||
+      tcpAlive.has(`${s}.254`)
+  );
 }
 
 function ipToNumber(ip: string): number {
@@ -350,8 +416,12 @@ function probeTcpPort(ip: string, port: number, timeoutMs: number): Promise<Prob
     const guard = setTimeout(() => finish('timeout'), timeoutMs + 300);
 
     try {
+      // OJO iOS: react-native-tcp-socket hace intValue/1000 (división entera),
+      // así que 700ms llega como 0 y GCDAsyncSocket corta al instante. Redondear
+      // hacia arriba al segundo entero más cercano (mínimo 1s).
+      const connectTimeoutMs = Math.max(1000, Math.ceil(timeoutMs / 1000) * 1000);
       socket = TcpSocket.createConnection(
-        { host: ip, port, connectTimeout: timeoutMs },
+        { host: ip, port, connectTimeout: connectTimeoutMs },
         () => finish('open')
       );
       socket.on('error', (err: Error) => {
@@ -364,29 +434,220 @@ function probeTcpPort(ip: string, port: number, timeoutMs: number): Promise<Prob
   });
 }
 
-/**
- * Determina si un host está vivo sondeando varios puertos TCP en paralelo.
- * Devuelve null si no respondió ningún puerto.
- */
-async function probeHostAlive(
-  ip: string,
+/** Sondea ips x puertos en nativo (Android e iOS); fallback JS si no hay módulo. */
+async function probePorts(
+  ips: string[],
+  ports: number[],
   timeoutMs: number
-): Promise<{ openPorts: number[]; elapsedMs: number } | null> {
-  const start = Date.now();
-  const results = await Promise.all(
-    PROBE_PORTS.map(async (port) => ({
-      port,
-      result: await probeTcpPort(ip, port, timeoutMs),
-    }))
+): Promise<Record<string, number[]>> {
+  if (ips.length === 0) return {};
+  if (hasNativeTcp) return probeTcpPorts(ips, ports, timeoutMs);
+
+  const alive: Record<string, number[]> = {};
+  await Promise.all(
+    ips.flatMap((ip) =>
+      ports.map(async (port) => {
+        const result = await probeTcpPort(ip, port, timeoutMs);
+        if (result === 'timeout') return;
+        alive[ip] ??= [];
+        if (result === 'open') alive[ip].push(port);
+      })
+    )
   );
+  return alive;
+}
 
-  const alive = results.some((r) => r.result !== 'timeout');
-  if (!alive) return null;
+interface SoftwareBannerMatch {
+  product: string;
+  vendor: string;
+  model: string;
+  category?: DeviceCategory;
+  osVersion: string;
+  cpeVendor: string;
+  cpeProduct: string;
+}
 
-  return {
-    openPorts: results.filter((r) => r.result === 'open').map((r) => r.port),
-    elapsedMs: Date.now() - start,
-  };
+interface SoftwareBannerRule {
+  pattern: RegExp;
+  vendor: string;
+  productLabel: string;
+  category?: DeviceCategory;
+  cpeVendor: string;
+  cpeProduct: string;
+}
+
+/**
+ * Reglas genéricas para extraer software + versión exacta desde banners
+ * estándar (SSH, FTP, HTTP Server). Funciona para cualquier equipo que
+ * publique su versión en el saludo del protocolo.
+ */
+const SOFTWARE_BANNER_RULES: SoftwareBannerRule[] = [
+  {
+    pattern: /(?:mikrotik|routeros)[^\d]{0,16}(\d+\.\d+(?:\.\d+)?)/i,
+    vendor: 'MikroTik',
+    productLabel: 'RouterOS',
+    category: 'router',
+    cpeVendor: 'mikrotik',
+    cpeProduct: 'routeros',
+  },
+  {
+    pattern: /openssh[_/\s-](\d+\.\d+(?:p\d+)?)/i,
+    vendor: 'OpenBSD',
+    productLabel: 'OpenSSH',
+    cpeVendor: 'openbsd',
+    cpeProduct: 'openssh',
+  },
+  {
+    pattern: /dropbear[_/\s-](\d{4}\.\d+(?:\.\d+)?)/i,
+    vendor: 'Dropbear',
+    productLabel: 'Dropbear SSH',
+    cpeVendor: 'dropbear_ssh_project',
+    cpeProduct: 'dropbear_ssh',
+  },
+  {
+    pattern: /vsftpd[\/\s](\d+\.\d+(?:\.\d+)?)/i,
+    vendor: 'vsFTPd',
+    productLabel: 'vsFTPd',
+    cpeVendor: 'vsftpd_project',
+    cpeProduct: 'vsftpd',
+  },
+  {
+    pattern: /proftpd[\/\s](\d+\.\d+(?:\.\d+[a-z]?)?)/i,
+    vendor: 'ProFTPD',
+    productLabel: 'ProFTPD',
+    cpeVendor: 'proftpd',
+    cpeProduct: 'proftpd',
+  },
+  {
+    pattern: /nginx\/(\d+\.\d+(?:\.\d+)?)/i,
+    vendor: 'nginx',
+    productLabel: 'nginx',
+    category: 'server',
+    cpeVendor: 'f5',
+    cpeProduct: 'nginx',
+  },
+  {
+    pattern: /apache\/(\d+\.\d+(?:\.\d+)?)/i,
+    vendor: 'Apache',
+    productLabel: 'Apache HTTP',
+    category: 'server',
+    cpeVendor: 'apache',
+    cpeProduct: 'http_server',
+  },
+  {
+    pattern: /lighttpd\/(\d+\.\d+(?:\.\d+)?)/i,
+    vendor: 'lighttpd',
+    productLabel: 'lighttpd',
+    category: 'server',
+    cpeVendor: 'lighttpd',
+    cpeProduct: 'lighttpd',
+  },
+];
+
+function extractSoftwareFromBanners(banners: (string | null | undefined)[]): SoftwareBannerMatch | null {
+  const combined = banners.filter(Boolean).join(' ');
+  if (!combined) return null;
+
+  for (const rule of SOFTWARE_BANNER_RULES) {
+    const match = combined.match(rule.pattern);
+    if (match?.[1]) {
+      return {
+        product: rule.productLabel,
+        vendor: rule.vendor,
+        model: `${rule.productLabel} ${match[1]}`,
+        category: rule.category,
+        osVersion: match[1],
+        cpeVendor: rule.cpeVendor,
+        cpeProduct: rule.cpeProduct,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Versión + CPE del mismo producto. La versión de un servicio (ej. OpenSSH) nunca
+ * se combina con el CPE del sistema operativo (ej. macOS): daría CVEs falsos.
+ */
+function resolveVersion(
+  fp: FingerprintFields | null,
+  identity: HostIdentity | undefined,
+  software: SoftwareBannerMatch | null
+): Pick<DiscoveredDevice, 'osVersion' | 'versionOf' | 'cpeVendor' | 'cpeProduct'> {
+  if (fp?.cpeVendor && fp.cpeProduct) {
+    return {
+      osVersion: identity?.osVersion ?? null,
+      cpeVendor: fp.cpeVendor,
+      cpeProduct: fp.cpeProduct,
+    };
+  }
+  if (software) {
+    return {
+      osVersion: software.osVersion,
+      versionOf: software.product,
+      cpeVendor: software.cpeVendor,
+      cpeProduct: software.cpeProduct,
+    };
+  }
+  return { osVersion: identity?.osVersion ?? null };
+}
+
+/**
+ * Lee el banner de saludo de un puerto TCP (ej. SSH en 22, FTP en 21).
+ * Devuelve la primera línea imprimible o null si el servicio no envía saludo.
+ */
+async function grabTcpBanner(ip: string, port: number, timeoutMs = 1500): Promise<string | null> {
+  if (hasNativeTcp) {
+    const text = await readTcpBanner(ip, port, timeoutMs);
+    return text?.split(/\r?\n/)[0]?.replace(/[^\x20-\x7e]/g, '').trim() || null;
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket: ReturnType<typeof TcpSocket.createConnection> | null = null;
+    let buffer = '';
+
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket?.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      const line = buffer.split(/\r?\n/)[0]?.trim() || null;
+      finish(line);
+    }, timeoutMs);
+
+    try {
+      const connectTimeoutMs = Math.max(1000, Math.ceil(timeoutMs / 1000) * 1000);
+      socket = TcpSocket.createConnection(
+        { host: ip, port, connectTimeout: connectTimeoutMs },
+        () => {
+          // Esperamos el saludo del servidor (FTP 220 / SSH-2.0-...)
+        }
+      );
+      socket.on('data', (chunk: string | { toString(encoding?: string): string }) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        buffer += text;
+        if (buffer.includes('\n') || buffer.length >= 256) {
+          const line = buffer.split(/\r?\n/)[0]?.replace(/[^\x20-\x7e]/g, '').trim() || null;
+          finish(line);
+        }
+      });
+      socket.on('error', () => finish(null));
+      socket.on('close', () => {
+        const line = buffer.split(/\r?\n/)[0]?.replace(/[^\x20-\x7e]/g, '').trim() || null;
+        finish(line);
+      });
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 /**
@@ -463,14 +724,14 @@ export interface ScanOptions {
 export async function scanLocalNetwork({
   subnets,
   localIps = [],
-  concurrency = 16,
+  // El sondeo nativo (Android e iOS) aguanta tandas más grandes.
+  concurrency = hasNativeTcp ? 64 : 16,
   timeoutMs = 700,
   signal,
   onProgress,
   onDeviceFound,
 }: ScanOptions): Promise<DiscoveredDevice[]> {
   const arp: ArpNeighbor[] = await getArpNeighbors();
-  console.log('[shelter] subnets', subnets, 'localIps', localIps, 'arp', JSON.stringify(arp));
   const arpByIp = new Map<string, ArpNeighbor>();
   for (const n of arp) {
     if (subnets.some((s) => ipInSubnet(n.ip, s))) {
@@ -502,7 +763,6 @@ export async function scanLocalNetwork({
   const pingAlive = new Set(await pingHosts(ips, 1000));
   const initialAliveIps = Array.from(new Set([...pingAlive, ...arpByIp.keys()]));
   const identities = await identifyHosts(initialAliveIps, 1000);
-  console.log('[shelter] identities', JSON.stringify(identities));
 
   const total = ips.length;
   let scanned = 0;
@@ -512,48 +772,87 @@ export async function scanLocalNetwork({
     if (signal?.aborted) break;
 
     const batch = ips.slice(i, i + concurrency);
-    console.log('[shelter] batch', i, batch[0], '->', batch[batch.length - 1]);
+    // Una sola llamada por tanda: Expo ejecuta de a una las llamadas al módulo nativo.
+    const batchStart = Date.now();
+    let openPortsByIp: Record<string, number[]> = {};
+    try {
+      openPortsByIp = await probePorts(batch, PROBE_PORTS, timeoutMs);
+    } catch (err) {
+      console.log('[shelter] probe error', batch[0], String(err));
+    }
+    const elapsedMs = Date.now() - batchStart;
+
     const results = await Promise.all(
       batch.map(async (ip): Promise<DiscoveredDevice | null> => {
-        let alive: Awaited<ReturnType<typeof probeHostAlive>> = null;
-        try {
-          alive = await probeHostAlive(ip, timeoutMs);
-        } catch (err) {
-          console.log('[shelter] probe error', ip, String(err));
-        }
         const arpEntry = arpByIp.get(ip);
 
         // Si no responde a TCP, ICMP ni está en ARP, no existe
-        if (!alive && !arpEntry && !pingAlive.has(ip)) return null;
+        if (!openPortsByIp[ip] && !arpEntry && !pingAlive.has(ip)) return null;
         if (signal?.aborted) return null;
 
-        const openPorts = alive?.openPorts ?? [];
-        const elapsedMs = alive?.elapsedMs ?? 0;
+        const openPorts = openPortsByIp[ip] ?? [];
         const identity = identities[ip];
         const resolvedMac = arpEntry?.mac ?? identity?.mac ?? null;
 
         const httpPort = HTTP_PORTS.find((p) => openPorts.includes(p));
-        if (httpPort !== undefined) {
-          const banner = await probeHttpBanner(ip, httpPort, timeoutMs * 3, signal);
-          if (banner) return { ...banner, mac: resolvedMac };
-        }
+        const bannerPortsToGrab = BANNER_PORTS.filter((p) => openPorts.includes(p));
+
+        const [httpBanner, ...tcpBanners] = await Promise.all([
+          httpPort !== undefined
+            ? probeHttpBanner(ip, httpPort, timeoutMs * 3, signal)
+            : Promise.resolve(null),
+          ...bannerPortsToGrab.map((p) => grabTcpBanner(ip, p, 1500)),
+        ]);
+
+        const software = extractSoftwareFromBanners([
+          ...tcpBanners,
+          httpBanner?.serverHeader,
+          httpBanner?.title,
+          identity?.ssdpServer,
+        ]);
+
+        const combinedBannerHeader = [
+          httpBanner?.serverHeader,
+          ...tcpBanners,
+          identity?.ssdpServer,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null;
 
         const identityFp = fingerprintFromIdentity(ip, identity);
+
+        if (httpBanner) {
+          return {
+            ...httpBanner,
+            category: software?.category ?? httpBanner.category,
+            vendor: httpBanner.vendor ?? software?.vendor ?? null,
+            model: httpBanner.model ?? software?.model ?? null,
+            ...resolveVersion(identityFp, identity, software),
+            mac: resolvedMac,
+            serverHeader: combinedBannerHeader,
+          };
+        }
+
         const fp = identityFp ?? fingerprintFromOpenPorts(ip, openPorts);
         // Cliente de hotspot sin nombre ni puertos abiertos: se identifica por su MAC
         const name =
-          !identityFp && openPorts.length === 0 && resolvedMac
-            ? `Dispositivo · ${resolvedMac}`
-            : fp.name;
+          !identityFp && software
+            ? `${software.vendor} · ${software.model}`
+            : !identityFp && openPorts.length === 0 && resolvedMac
+              ? `Dispositivo · ${resolvedMac}`
+              : fp.name;
 
         return {
           ip,
           port: openPorts[0] ?? 0,
           ...fp,
+          category: software?.category ?? fp.category,
+          vendor: fp.vendor ?? software?.vendor ?? null,
+          model: fp.model ?? software?.model ?? null,
           name,
-          osVersion: identity?.osVersion ?? null,
+          ...resolveVersion(identityFp, identity, software),
           mac: resolvedMac,
-          serverHeader: identity?.ssdpServer ?? null,
+          serverHeader: combinedBannerHeader,
           title: identity?.hostname ?? identity?.ssdpName ?? null,
           responseTimeMs: elapsedMs,
           vulnStatus: 'idle',

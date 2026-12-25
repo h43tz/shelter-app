@@ -31,6 +31,9 @@ interface ShelterNetworkNativeModule {
   getArpNeighbors(): Promise<ArpNeighbor[]>;
   pingHosts(ips: string[], timeoutMs: number): Promise<string[]>;
   identifyHosts(ips: string[], timeoutMs: number): Promise<Record<string, HostIdentity>>;
+  // Android e iOS. En iOS readTcpBanner devuelve "" si no hubo banner.
+  probeTcpPorts?(ips: string[], ports: number[], timeoutMs: number): Promise<Record<string, number[]>>;
+  readTcpBanner?(ip: string, port: number, timeoutMs: number): Promise<string | null>;
 }
 
 // Optional: en iOS/web el módulo no existe y devolvemos null.
@@ -61,6 +64,26 @@ export async function pingHosts(ips: string[], timeoutMs: number): Promise<strin
   } catch {
     return [];
   }
+}
+
+export const hasNativeTcp = Boolean(native?.probeTcpPorts && native?.readTcpBanner);
+
+/** Por cada IP que respondió, sus puertos abiertos (vacío = rechazó la conexión, está viva). */
+export async function probeTcpPorts(
+  ips: string[],
+  ports: number[],
+  timeoutMs: number
+): Promise<Record<string, number[]>> {
+  return (await native?.probeTcpPorts?.(ips, ports, timeoutMs)) ?? {};
+}
+
+export async function readTcpBanner(
+  ip: string,
+  port: number,
+  timeoutMs: number
+): Promise<string | null> {
+  const text = await native?.readTcpBanner?.(ip, port, timeoutMs);
+  return text ? text : null;
 }
 
 export async function identifyHosts(

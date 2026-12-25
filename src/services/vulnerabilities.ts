@@ -59,11 +59,11 @@ export function sanitizeVersion(raw: string): string | null {
 }
 
 /**
- * CPE 2.3 de sistema operativo/firmware con versión exacta.
- * Ej.: cpe:2.3:o:apple:macos:15.4.1:*:*:*:*:*:*:*
+ * CPE 2.3 genérico (OS, firmware o aplicación) con versión exacta.
+ * Ej.: cpe:2.3:*:apple:macos:15.4.1:*:*:*:*:*:*:*
  */
 export function buildOsCpe(vendor: string, product: string, version: string): string {
-  return `cpe:2.3:o:${vendor}:${product}:${version}:*:*:*:*:*:*:*`;
+  return `cpe:2.3:*:${vendor}:${product}:${version}:*:*:*:*:*:*:*`;
 }
 
 /** Compara versiones numéricamente por segmento: -1 si a<b, 0 si iguales, 1 si a>b. */

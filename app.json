@@ -11,7 +11,9 @@
       "icon": "./assets/expo.icon",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Shelter escanea los dispositivos de tu red local para detectar vulnerabilidades."
-      }
+      },
+      "bundleIdentifier": "com.dpirlo.shelter",
+      "appleTeamId": "PBVRAV5U59"
     },
     "android": {
       "adaptiveIcon": {
@@ -29,6 +31,7 @@
     },
     "plugins": [
       "expo-router",
+      ["./plugins/with-ios-metro-port", { "port": 8082 }],
       [
         "expo-splash-screen",
         {

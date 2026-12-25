@@ -5,13 +5,16 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { DeviceCard } from '@/components/device-card';
 import {
+  discoverReachableExtraSubnets,
   getLocalNetworkInfo,
+  parsePrivateSubnet,
   scanLocalNetwork,
 } from '@/services/networkScanner';
 import { searchCveForVersion } from '@/services/vulnerabilities';
@@ -21,6 +24,7 @@ export default function ShelterScannerScreen() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [localIps, setLocalIps] = useState<string[]>([]);
   const [subnets, setSubnets] = useState<string[]>(['192.168.1']);
+  const [extraSubnetInput, setExtraSubnetInput] = useState('');
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [progress, setProgress] = useState<ScanProgress>({
     scanned: 0,
@@ -94,16 +98,30 @@ export default function ShelterScannerScreen() {
     abortRef.current = controller;
 
     const info = await getLocalNetworkInfo();
-    setLocalIps(info.localIps);
-    setSubnets(info.subnets);
+    const extraManual = extraSubnetInput
+      .split(',')
+      .map((s) => parsePrivateSubnet(s))
+      .filter((s): s is string => s !== null);
 
     setDevices([]);
     setScanError(null);
     setProgress({ scanned: 0, total: info.subnets.length * 254, isScanning: true });
 
+    const autoExtra = await discoverReachableExtraSubnets([
+      ...info.subnets,
+      ...extraManual,
+    ]);
+    const targetSubnets = Array.from(
+      new Set([...info.subnets, ...extraManual, ...autoExtra])
+    );
+
+    setLocalIps(info.localIps);
+    setSubnets(targetSubnets);
+    setProgress({ scanned: 0, total: targetSubnets.length * 254, isScanning: true });
+
     try {
       await scanLocalNetwork({
-        subnets: info.subnets,
+        subnets: targetSubnets,
         localIps: info.localIps,
         signal: controller.signal,
         onProgress: (scanned, total) => {
@@ -131,10 +149,9 @@ export default function ShelterScannerScreen() {
       console.log('[shelter] scan failed', message);
       setScanError(message);
     } finally {
-      console.log('[shelter] scan finished');
       setProgress((prev) => ({ ...prev, isScanning: false }));
     }
-  }, [lookupVulnerabilities]);
+  }, [extraSubnetInput, lookupVulnerabilities]);
 
   const handleStopScan = useCallback(() => {
     abortRef.current?.abort();
@@ -178,6 +195,18 @@ export default function ShelterScannerScreen() {
             {progress.isScanning ? 'Detener' : 'Escanear red'}
           </Text>
         </Pressable>
+
+        <TextInput
+          style={styles.extraSubnetInput}
+          placeholder="Subred extra opcional (ej. 192.168.0, 10.0.0)"
+          placeholderTextColor="#9CA3AF"
+          value={extraSubnetInput}
+          onChangeText={setExtraSubnetInput}
+          editable={!progress.isScanning}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="numbers-and-punctuation"
+        />
       </View>
 
       {progress.isScanning ? (
@@ -304,6 +333,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',
+  },
+  extraSubnetInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: '#111827',
   },
   progressContainer: {
     paddingHorizontal: 16,

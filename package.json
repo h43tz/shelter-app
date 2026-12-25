@@ -38,7 +38,8 @@
     "start": "node -r ./scripts/polyfill.js node_modules/.bin/expo start --dev-client",
     "reset-project": "node ./scripts/reset-project.js",
     "android": "node -r ./scripts/polyfill.js node_modules/.bin/expo run:android --port 8082",
-    "ios": "node -r ./scripts/polyfill.js node_modules/.bin/expo run:ios",
+    "ios": "node ./scripts/run-ios-device.js",
+    "ios:sim": "node ./scripts/patch-expo-jsi.js && PATH=/opt/homebrew/bin:$PATH node node_modules/.bin/expo run:ios --port 8082",
     "web": "node -r ./scripts/polyfill.js node_modules/.bin/expo start --web",
     "lint": "node -r ./scripts/polyfill.js node_modules/.bin/expo lint"
   },
