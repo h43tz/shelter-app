@@ -1,98 +1,387 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { DeviceCard } from '@/components/device-card';
+import {
+  getLocalNetworkInfo,
+  scanLocalNetwork,
+} from '@/services/networkScanner';
+import { searchCveForVersion } from '@/services/vulnerabilities';
+import { DiscoveredDevice, ScanProgress } from '@/types/network';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
+export default function ShelterScannerScreen() {
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [localIps, setLocalIps] = useState<string[]>([]);
+  const [subnets, setSubnets] = useState<string[]>(['192.168.1']);
+  const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
+  const [progress, setProgress] = useState<ScanProgress>({
+    scanned: 0,
+    total: 253,
+    isScanning: false,
+  });
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    getLocalNetworkInfo().then((info) => {
+      setLocalIps(info.localIps);
+      setSubnets(info.subnets);
+    });
+
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const lookupVulnerabilities = useCallback(
+    async (ip: string, version: string, cpeVendor: string, cpeProduct: string) => {
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.ip === ip
+            ? {
+                ...d,
+                osVersion: version,
+                vulnStatus: 'loading',
+                vulnError: undefined,
+              }
+            : d
+        )
+      );
+
+      try {
+        const result = await searchCveForVersion(cpeVendor, cpeProduct, version, 20);
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.ip === ip
+              ? {
+                  ...d,
+                  vulnStatus: 'done',
+                  vulnerabilities: result.vulnerabilities,
+                }
+              : d
+          )
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Error de conexión';
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.ip === ip
+              ? {
+                  ...d,
+                  vulnStatus: 'error',
+                  vulnError: message,
+                }
+              : d
+          )
+        );
+      }
+    },
+    []
   );
-}
 
-export default function HomeScreen() {
+  const handleStartScan = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const info = await getLocalNetworkInfo();
+    setLocalIps(info.localIps);
+    setSubnets(info.subnets);
+
+    setDevices([]);
+    setScanError(null);
+    setProgress({ scanned: 0, total: info.subnets.length * 254, isScanning: true });
+
+    try {
+      await scanLocalNetwork({
+        subnets: info.subnets,
+        localIps: info.localIps,
+        signal: controller.signal,
+        onProgress: (scanned, total) => {
+          setProgress({ scanned, total, isScanning: true });
+        },
+        onDeviceFound: (device) => {
+          setDevices((prev) => {
+            if (prev.some((d) => d.ip === device.ip)) return prev;
+            return [...prev, device];
+          });
+
+          // Solo consultar CVEs automáticamente si ya conocemos la versión exacta
+          if (device.osVersion && device.cpeVendor && device.cpeProduct) {
+            void lookupVulnerabilities(
+              device.ip,
+              device.osVersion,
+              device.cpeVendor,
+              device.cpeProduct
+            );
+          }
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.log('[shelter] scan failed', message);
+      setScanError(message);
+    } finally {
+      console.log('[shelter] scan finished');
+      setProgress((prev) => ({ ...prev, isScanning: false }));
+    }
+  }, [lookupVulnerabilities]);
+
+  const handleStopScan = useCallback(() => {
+    abortRef.current?.abort();
+    setProgress((prev) => ({ ...prev, isScanning: false }));
+  }, []);
+
+  const vulnerableDevicesCount = devices.filter(
+    (d) => d.vulnerabilities.length > 0
+  ).length;
+  const totalCves = devices.reduce(
+    (acc, d) => acc + d.vulnerabilities.length,
+    0
+  );
+  const progressPct =
+    progress.total > 0
+      ? Math.round((progress.scanned / progress.total) * 100)
+      : 0;
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <View style={styles.header}>
+        <View style={styles.headerTextContainer}>
+          <Text style={styles.appTitle}>Shelter</Text>
+          <Text style={styles.subtitle} numberOfLines={2}>
+            Red local: {subnets.map((s) => `${s}.0/24`).join(', ')}
+            {localIps.length ? ` · Tu IP: ${localIps.join(', ')}` : ''}
+          </Text>
+        </View>
 
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
+        <Pressable
+          style={[
+            styles.scanButton,
+            progress.isScanning && styles.stopButton,
+          ]}
+          onPress={progress.isScanning ? handleStopScan : handleStartScan}
+        >
+          {progress.isScanning ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : null}
+          <Text style={styles.scanButtonText}>
+            {progress.isScanning ? 'Detener' : 'Escanear red'}
+          </Text>
+        </Pressable>
+      </View>
 
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
+      {progress.isScanning ? (
+        <View style={styles.progressContainer}>
+          <View style={styles.progressTrack}>
+            <View
+              style={[styles.progressFill, { width: `${progressPct}%` }]}
+            />
+          </View>
+          <Text style={styles.progressText}>
+            Escaneando {subnets.map((s) => `${s}.1–254`).join(' y ')} ({progress.scanned}/{progress.total}) ·{' '}
+            {progressPct}%
+          </Text>
+        </View>
+      ) : null}
+
+      {scanError ? (
+        <Text style={styles.scanErrorText}>Error al escanear: {scanError}</Text>
+      ) : null}
+
+      <View style={styles.statsRow}>
+        <View style={styles.statBox}>
+          <Text style={styles.statValue}>{devices.length}</Text>
+          <Text style={styles.statLabel}>Dispositivos</Text>
+        </View>
+        <View style={styles.statBox}>
+          <Text
+            style={[
+              styles.statValue,
+              vulnerableDevicesCount > 0 && styles.statDanger,
+            ]}
+          >
+            {vulnerableDevicesCount}
+          </Text>
+          <Text style={styles.statLabel}>Con CVEs</Text>
+        </View>
+        <View style={styles.statBox}>
+          <Text
+            style={[styles.statValue, totalCves > 0 && styles.statDanger]}
+          >
+            {totalCves}
+          </Text>
+          <Text style={styles.statLabel}>CVEs totales</Text>
+        </View>
+      </View>
+
+      <FlatList
+        data={devices}
+        keyExtractor={(item) => item.ip}
+        contentContainerStyle={styles.listContent}
+        renderItem={({ item }) => (
+          <DeviceCard
+            device={item}
+            onSearchVersion={(d, version) =>
+              lookupVulnerabilities(
+                d.ip,
+                version,
+                d.cpeVendor ?? '',
+                d.cpeProduct ?? ''
+              )
+            }
           />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+        )}
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>
+              {progress.isScanning
+                ? 'Buscando dispositivos en tu Wi-Fi...'
+                : 'Listo para auditar tu red local'}
+            </Text>
+            <Text style={styles.emptySubtitle}>
+              {progress.isScanning
+                ? 'Los dispositivos que respondan (routers, impresoras, NAS, cámaras) aparecerán acá automáticamente.'
+                : 'Tocá "Escanear red" para detectar dispositivos en tu subred y consultar sus CVEs en NVD según la versión exacta del equipo.'}
+            </Text>
+          </View>
+        }
+      />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
   safeArea: {
     flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
+    backgroundColor: '#F3F4F6',
   },
-  heroSection: {
+  header: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+    gap: 12,
+  },
+  headerTextContainer: {
+    flex: 1,
+    minWidth: 0,
+  },
+  appTitle: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: '#111827',
+  },
+  subtitle: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 2,
+  },
+  scanButton: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
+    gap: 8,
+    backgroundColor: '#111827',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
   },
-  title: {
+  stopButton: {
+    backgroundColor: '#DC2626',
+  },
+  scanButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  progressContainer: {
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    gap: 6,
+  },
+  progressTrack: {
+    height: 6,
+    backgroundColor: '#E5E7EB',
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#2563EB',
+  },
+  scanErrorText: {
+    fontSize: 12,
+    color: '#DC2626',
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+  },
+  progressText: {
+    fontSize: 12,
+    color: '#4B5563',
+  },
+  statsRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  statBox: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  statValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#111827',
+  },
+  statDanger: {
+    color: '#DC2626',
+  },
+  statLabel: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 2,
+  },
+  listContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 100,
+    flexGrow: 1,
+  },
+  emptyState: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 28,
+    paddingVertical: 64,
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#111827',
     textAlign: 'center',
   },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
+  emptySubtitle: {
+    fontSize: 13,
+    color: '#6B7280',
+    textAlign: 'center',
+    lineHeight: 19,
   },
 });
