@@ -8,6 +8,7 @@
     "scheme": "shelter",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.dpirlo.shelter",
       "icon": "./assets/expo.icon",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Shelter escanea los dispositivos de tu red local para detectar vulnerabilidades."
