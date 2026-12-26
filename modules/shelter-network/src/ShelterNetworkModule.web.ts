@@ -1,6 +1,23 @@
-import { registerWebModule, NativeModule } from 'expo';
+import type { ArpNeighbor, HostIdentity, Ipv4Interface } from './ShelterNetworkModule';
 
-// ShelterNetworkModule is not available on the web platform.
-class ShelterNetworkModule extends NativeModule<{}> {}
+export type { ArpNeighbor, HostIdentity, Ipv4Interface };
 
-export default registerWebModule(ShelterNetworkModule, 'ShelterNetworkModule');
+// El navegador no permite acceder a la red local: en web se devuelven resultados vacíos.
+export async function getIpv4Interfaces(): Promise<Ipv4Interface[]> {
+  return [];
+}
+
+export async function getArpNeighbors(): Promise<ArpNeighbor[]> {
+  return [];
+}
+
+export async function pingHosts(_ips: string[], _timeoutMs: number): Promise<string[]> {
+  return [];
+}
+
+export async function identifyHosts(
+  _ips: string[],
+  _timeoutMs = 1000
+): Promise<Record<string, HostIdentity>> {
+  return {};
+}

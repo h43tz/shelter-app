@@ -155,8 +155,8 @@ function findAffectedRange(
 
 /**
  * Busca CVEs que afectan a una versión exacta.
- * NVD devuelve bastante ruido con virtualMatchString (matchea producto sin mirar versión),
- * así que paginamos y filtramos localmente por el rango de versiones de cada CVE.
+ * Se consulta con cpeName: virtualMatchString con versión omite los CVEs definidos por rango.
+ * Igual filtramos localmente para descartar entradas genéricas sin versión.
  */
 export async function searchCveForVersion(
   vendor: string,
@@ -176,7 +176,7 @@ export async function searchCveForVersion(
   for (let page = 0; page < NVD_MAX_PAGES; page++) {
     const startIndex = page * NVD_PAGE_SIZE;
     const url =
-      `https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=${encodeURIComponent(cpe)}` +
+      `https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=${encodeURIComponent(cpe)}&isVulnerable` +
       `&resultsPerPage=${NVD_PAGE_SIZE}&startIndex=${startIndex}`;
 
     const response = await fetch(url, { headers: { Accept: 'application/json' } });

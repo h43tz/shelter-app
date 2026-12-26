@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -223,6 +224,12 @@ export default function ShelterScannerScreen() {
         </View>
       ) : null}
 
+      {Platform.OS === 'web' ? (
+        <Text style={styles.demoNotice}>
+          Modo demo: datos de ejemplo. El escaneo real solo funciona en la app del teléfono.
+        </Text>
+      ) : null}
+
       {scanError ? (
         <Text style={styles.scanErrorText}>Error al escanear: {scanError}</Text>
       ) : null}
@@ -290,6 +297,16 @@ export default function ShelterScannerScreen() {
 }
 
 const styles = StyleSheet.create({
+  demoNotice: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: '#FEF9C3',
+    color: '#854D0E',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   safeArea: {
     flex: 1,
     backgroundColor: '#F3F4F6',
