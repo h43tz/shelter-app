@@ -11,10 +11,18 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Varias Macs a la vez: GitHub cancela el trabajo si no hay una libre en 15 minutos.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, xcode: Xcode_26.6 }
+          - { runner: macos-26-intel, xcode: Xcode_26.6 }
+          - { runner: xcode-27, xcode: Xcode_27.1 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
       EXPO_NO_TELEMETRY: '1'
     steps:
       - uses: actions/checkout@v4
@@ -49,12 +57,12 @@ jobs:
           zip -qry shelter-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: shelter-unsigned-ipa
+          name: shelter-unsigned-ipa-${{ matrix.runner }}
           path: shelter-unsigned.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: xcodebuild-log
+          name: xcodebuild-log-${{ matrix.runner }}
           path: xcodebuild.log
           if-no-files-found: ignore
