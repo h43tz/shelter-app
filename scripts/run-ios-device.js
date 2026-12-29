@@ -10,7 +10,7 @@ const ROOT = path.resolve(__dirname, '..');
 const ENV = { ...process.env, PATH: `/opt/homebrew/bin:${process.env.PATH || ''}` };
 const DERIVED_DATA = '/tmp/shelter-release-dd';
 const APP_PATH = path.join(DERIVED_DATA, 'Build/Products/Release-iphoneos/shelter.app');
-const BUNDLE_ID = 'com.dpirlo.shelter';
+const BUNDLE_ID = 'com.shelterlocal.app';
 const WAIT_SECONDS = 60;
 
 const wantedName = process.argv[2];

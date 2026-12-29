@@ -58,12 +58,16 @@ export function sanitizeVersion(raw: string): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+/** Productos que NVD cataloga como sistema operativo ("o"); el resto son aplicaciones ("a"). */
+const OS_CPE_PRODUCTS = new Set(['apple:macos', 'mikrotik:routeros']);
+
 /**
- * CPE 2.3 genérico (OS, firmware o aplicación) con versión exacta.
- * Ej.: cpe:2.3:*:apple:macos:15.4.1:*:*:*:*:*:*:*
+ * CPE 2.3 con versión exacta. NVD responde 404 si el tipo es `*`: tiene que ser "a" u "o".
+ * Ej.: cpe:2.3:o:apple:macos:15.4.1:*:*:*:*:*:*:*
  */
-export function buildOsCpe(vendor: string, product: string, version: string): string {
-  return `cpe:2.3:*:${vendor}:${product}:${version}:*:*:*:*:*:*:*`;
+export function buildCpe(vendor: string, product: string, version: string): string {
+  const part = OS_CPE_PRODUCTS.has(`${vendor}:${product}`) ? 'o' : 'a';
+  return `cpe:2.3:${part}:${vendor}:${product}:${version}:*:*:*:*:*:*:*`;
 }
 
 /** Compara versiones numéricamente por segmento: -1 si a<b, 0 si iguales, 1 si a>b. */
@@ -169,7 +173,7 @@ export async function searchCveForVersion(
     throw new Error('Versión inválida');
   }
 
-  const cpe = buildOsCpe(vendor, product, normalized);
+  const cpe = buildCpe(vendor, product, normalized);
   const matched: Vulnerability[] = [];
   let totalResults = 0;
 

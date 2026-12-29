@@ -8,13 +8,11 @@
     "scheme": "shelter",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "com.dpirlo.shelter",
+      "bundleIdentifier": "com.shelterlocal.app",
       "icon": "./assets/expo.icon",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Shelter escanea los dispositivos de tu red local para detectar vulnerabilidades."
-      },
-      "bundleIdentifier": "com.dpirlo.shelter",
-      "appleTeamId": "PBVRAV5U59"
+      }
     },
     "android": {
       "adaptiveIcon": {
